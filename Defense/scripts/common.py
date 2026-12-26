@@ -174,9 +174,9 @@ def img(uri, style=''):
 
 
 RENDER_JS = r"""
-const { chromium } = require('playwright');
+const [playwright, src, out] = process.argv.slice(2);
+const { chromium } = require(playwright);   // full path from find_playwright()
 (async () => {
-  const [src, out] = process.argv.slice(2);
   const b = await chromium.launch();
   const p = await b.newPage();
   await p.goto('file://' + src, { waitUntil: 'load' });
@@ -244,6 +244,12 @@ def find_chrome():
     return next((c for c in cands if c and Path(c).exists()), None)
 
 
+def find_playwright():
+    """Playwright installed in this repository, or None. Never searched next to the HTML file or in a temp folder."""
+    cands = [d / 'node_modules' / 'playwright' for d in (REPO / 'Defense' / 'scripts', REPO / 'Defense', REPO)]
+    return next((c for c in cands if c.is_dir()), None) if shutil.which('node') else None
+
+
 def render_chrome(src, out_pdf):
     """PDF with an installed Chrome/Edge when Playwright is missing. The last number per page: px over (+) or free (-)."""
     exe = find_chrome()
@@ -260,20 +266,17 @@ def render(pages, title, out_pdf, html_copy=None, extra_css='', fit=0):
     pages = [subscripts(pg) for pg in pages]
     doc = (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{esc(title)}</title><style>{CSS}{extra_css}</style></head>'
            f'<body>{"".join(pages)}{FIT_JS.replace("FITMAX", str(fit)) if fit else ""}{OVERFLOW_JS}</body></html>')
-    tmp = Path(tempfile.gettempdir()) if not html_copy else Path(html_copy).parent
-    src = (Path(html_copy) if html_copy else tmp / (Path(out_pdf).stem + '.html'))
-    src = src.resolve(); src.write_text(doc, encoding='utf-8')
-    has_pw = shutil.which('node') and subprocess.run(['node', '-e', "require('playwright')"], capture_output=True, cwd=src.parent).returncode == 0
-    if not has_pw and find_chrome():
-        render_chrome(src, out_pdf)
-        if not html_copy:
-            src.unlink()
-        print('wrote', out_pdf)
-        return
-    js = src.with_suffix('.render.js'); js.write_text(RENDER_JS)
-    r = subprocess.run(['node', str(js), str(src), str(out_pdf)], capture_output=True, text=True)
-    js.unlink()
-    if not html_copy:
-        src.unlink()
-    print(r.stdout.strip() or 'no overflow', r.stderr.strip()[-2000:])
+    # private folder, new for every run: nobody else can put files there
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as private:
+        src = (Path(html_copy) if html_copy else Path(private) / (Path(out_pdf).stem + '.html')).resolve()
+        src.write_text(doc, encoding='utf-8')
+        playwright = find_playwright()
+        if playwright:
+            js = Path(private) / 'render.js'; js.write_text(RENDER_JS, encoding='utf-8')
+            r = subprocess.run([shutil.which('node'), str(js), str(playwright), str(src), str(out_pdf)], capture_output=True, text=True)
+            print(r.stdout.strip() or 'no overflow', r.stderr.strip()[-2000:])
+        elif find_chrome():
+            render_chrome(src, out_pdf)
+        else:
+            raise SystemExit('No PDF made: install Chrome or Edge, or Playwright in the repository folder')
     print('wrote', out_pdf)
